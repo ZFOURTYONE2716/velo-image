@@ -1,0 +1,22 @@
+// PNG decode for every 8-bit color type, then a round trip through the
+// encoder (the re-encoded files are checked by an independent decoder).
+import "../src/png.velo"
+
+dfn sum(xs: [Int]) -> Int:
+    var t = 0
+    var i = 0
+    while i < len(xs):
+        t = t + xs[i] * (i % 7 + 1)
+        i = i + 1
+    return t
+
+var names: [Str] = ["rgba", "rgb", "gray", "pal", "ga"]
+var k = 0
+while k < len(names):
+    var img = png_decode(read_file("tests/fixtures/" + names[k] + ".png"))
+    println(names[k] + " ok " + str(img.ok) + " " + str(img.w) + "x" + str(img.h) + " sum " + str(sum(img.rgba)))
+    if img.ok:
+        write_file("../../probe-tmp/gz/re-" + names[k] + ".png", png_encode_rgba(img.w, img.h, img.rgba))
+    k = k + 1
+var bad = png_decode("not a png at all")
+println("bad ok " + str(bad.ok) + " " + bad.err)

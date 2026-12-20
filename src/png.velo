@@ -1,0 +1,240 @@
+// PNG (RFC 2083) decoding and encoding, pure Velo.
+//
+// Decoding supports 8-bit non-interlaced images in every color type
+// (grayscale, RGB, palette, gray+alpha, RGBA); encoding writes RGBA.
+//
+//   var img = png_decode(data)
+//   if img.ok:
+//       println(str(img.w) + "x" + str(img.h))
+//   var out = png_encode_rgba(img.w, img.h, img.rgba)
+
+import "pkg:compress"
+
+// PngImg is a decoded image: RGBA, four bytes per pixel, row major.
+struct PngImg:
+    ok: Bool
+    w: Int
+    h: Int
+    rgba: [Int]
+    err: Str
+
+dfn png_fail(msg: Str) -> PngImg:
+    return PngImg(false, 0, 0, make_array(0, 0), msg)
+
+dfn png_u32be(b: Str, at: Int) -> Int:
+    return (b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]
+
+dfn png_u32(out: [Int], v: Int) -> Unit:
+    push(out, (v >> 24) & 255)
+    push(out, (v >> 16) & 255)
+    push(out, (v >> 8) & 255)
+    push(out, v & 255)
+
+dfn png_paeth(a: Int, b: Int, c: Int) -> Int:
+    var p = a + b - c
+    var pa = p - a
+    if pa < 0:
+        pa = 0 - pa
+    var pb = p - b
+    if pb < 0:
+        pb = 0 - pb
+    var pc = p - c
+    if pc < 0:
+        pc = 0 - pc
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+// png_channels is the bytes per pixel of a color type.
+dfn png_channels(ctype: Int) -> Int:
+    if ctype == 0:
+        return 1
+    if ctype == 2:
+        return 3
+    if ctype == 3:
+        return 1
+    if ctype == 4:
+        return 2
+    return 4
+
+// png_decode parses a PNG image into RGBA pixels.
+dfn png_decode(data: Str) -> PngImg:
+    if len(data) < 8:
+        return png_fail("png: input too short")
+    if data[0] != 137 or data[1] != 80 or data[2] != 78 or data[3] != 71:
+        return png_fail("png: bad signature")
+    var w = 0
+    var h = 0
+    var depth = 0
+    var ctype = 0
+    var interlace = 0
+    var palette: [Int] = make_array(0, 0)
+    var compressed: [Int] = make_array(0, 0)
+    var at = 8
+    var sawEnd = false
+    while at + 8 <= len(data) and not sawEnd:
+        var clen = png_u32be(data, at)
+        if at + 12 + clen > len(data):
+            return png_fail("png: truncated chunk")
+        var typ = slice(data, at + 4, at + 8)
+        if typ == "IHDR":
+            w = png_u32be(data, at + 8)
+            h = png_u32be(data, at + 12)
+            depth = data[at + 16]
+            ctype = data[at + 17]
+            interlace = data[at + 20]
+        if typ == "PLTE":
+            var p = at + 8
+            while p + 2 < at + 8 + clen:
+                push(palette, data[p])
+                push(palette, data[p + 1])
+                push(palette, data[p + 2])
+                p = p + 3
+        if typ == "IDAT":
+            var p2 = at + 8
+            while p2 < at + 8 + clen:
+                push(compressed, data[p2])
+                p2 = p2 + 1
+        if typ == "IEND":
+            sawEnd = true
+        at = at + 12 + clen
+    if w <= 0 or h <= 0:
+        return png_fail("png: missing IHDR")
+    if depth != 8:
+        return png_fail("png: only 8-bit images are supported")
+    if interlace != 0:
+        return png_fail("png: interlaced images are not supported")
+    if ctype != 0 and ctype != 2 and ctype != 3 and ctype != 4 and ctype != 6:
+        return png_fail("png: unsupported color type " + str(ctype))
+    if ctype == 3 and len(palette) == 0:
+        return png_fail("png: palette image without PLTE")
+    var err = make_array(1, "")
+    var rawStr = zlib_decode_or_err(str_from_bytes(compressed), err)
+    if len(err[0]) > 0:
+        return png_fail(err[0])
+    var raw: [Int] = make_array(0, 0)
+    var ri = 0
+    while ri < len(rawStr):
+        push(raw, rawStr[ri])
+        ri = ri + 1
+    var bpp = png_channels(ctype)
+    var stride = w * bpp
+    if len(raw) < h * (stride + 1):
+        return png_fail("png: image data too short")
+    var rgba: [Int] = make_array(0, 0)
+    var prev: [Int] = make_array(stride, 0)
+    var y = 0
+    while y < h:
+        var ft = raw[y * (stride + 1)]
+        var rowAt = y * (stride + 1) + 1
+        var cur: [Int] = make_array(stride, 0)
+        var x = 0
+        while x < stride:
+            var rv = raw[rowAt + x]
+            var a = 0
+            if x >= bpp:
+                a = cur[x - bpp]
+            var b = prev[x]
+            var c = 0
+            if x >= bpp:
+                c = prev[x - bpp]
+            if ft == 0:
+                cur[x] = rv
+            if ft == 1:
+                cur[x] = (rv + a) & 255
+            if ft == 2:
+                cur[x] = (rv + b) & 255
+            if ft == 3:
+                cur[x] = (rv + (a + b) / 2) & 255
+            if ft == 4:
+                cur[x] = (rv + png_paeth(a, b, c)) & 255
+            if ft > 4:
+                return png_fail("png: bad filter type " + str(ft))
+            x = x + 1
+        // widen the row to RGBA
+        var px = 0
+        while px < w:
+            if ctype == 6:
+                push(rgba, cur[px * 4])
+                push(rgba, cur[px * 4 + 1])
+                push(rgba, cur[px * 4 + 2])
+                push(rgba, cur[px * 4 + 3])
+            if ctype == 2:
+                push(rgba, cur[px * 3])
+                push(rgba, cur[px * 3 + 1])
+                push(rgba, cur[px * 3 + 2])
+                push(rgba, 255)
+            if ctype == 0:
+                push(rgba, cur[px])
+                push(rgba, cur[px])
+                push(rgba, cur[px])
+                push(rgba, 255)
+            if ctype == 4:
+                push(rgba, cur[px * 2])
+                push(rgba, cur[px * 2])
+                push(rgba, cur[px * 2])
+                push(rgba, cur[px * 2 + 1])
+            if ctype == 3:
+                var ix = cur[px] * 3
+                push(rgba, palette[ix])
+                push(rgba, palette[ix + 1])
+                push(rgba, palette[ix + 2])
+                push(rgba, 255)
+            px = px + 1
+        prev = cur
+        y = y + 1
+    return PngImg(true, w, h, rgba, "")
+
+// png_chunk appends one chunk (length, type, data, CRC-32 of type+data).
+dfn png_chunk(out: [Int], typ: Str, data: [Int]) -> Unit:
+    png_u32(out, len(data))
+    var body: [Int] = make_array(0, 0)
+    var i = 0
+    while i < 4:
+        push(out, typ[i])
+        push(body, typ[i])
+        i = i + 1
+    i = 0
+    while i < len(data):
+        push(out, data[i])
+        push(body, data[i])
+        i = i + 1
+    png_u32(out, gzbCrc32(body))
+
+// png_encode_rgba writes an RGBA image as PNG (filter type 0 per row).
+dfn png_encode_rgba(w: Int, h: Int, rgba: [Int]) -> Str:
+    var out: [Int] = make_array(0, 0)
+    var sig: [Int] = [137, 80, 78, 71, 13, 10, 26, 10]
+    var i = 0
+    while i < 8:
+        push(out, sig[i])
+        i = i + 1
+    var ihdr: [Int] = make_array(0, 0)
+    png_u32(ihdr, w)
+    png_u32(ihdr, h)
+    push(ihdr, 8)      // bit depth
+    push(ihdr, 6)      // RGBA
+    push(ihdr, 0)      // compression
+    push(ihdr, 0)      // filter method
+    push(ihdr, 0)      // no interlace
+    png_chunk(out, "IHDR", ihdr)
+    var raw: [Int] = make_array(0, 0)
+    var y = 0
+    while y < h:
+        push(raw, 0)   // filter: none
+        var x = 0
+        while x < w * 4:
+            push(raw, rgba[y * w * 4 + x])
+            x = x + 1
+        y = y + 1
+    var packed = zlib_encode(str_from_bytes(raw))
+    var idat: [Int] = make_array(0, 0)
+    i = 0
+    while i < len(packed):
+        push(idat, packed[i])
+        i = i + 1
+    png_chunk(out, "IDAT", idat)
+    png_chunk(out, "IEND", make_array(0, 0))
+    return str_from_bytes(out)

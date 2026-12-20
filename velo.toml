@@ -1,0 +1,9 @@
+[package]
+name = "image"
+version = "0.1.0"
+description = "PNG decode/encode, pure Velo."
+type = "lib"
+src = "src"
+
+[dependencies]
+compress = "github:ZFOURTYONE2716/velo-compress"
