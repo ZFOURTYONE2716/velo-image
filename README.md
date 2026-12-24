@@ -1,6 +1,6 @@
 # image
 
-PNG decoding and encoding for Velocode, in pure Velo. No external
+PNG decoding and encoding for Velocodex, in pure Velo. No external
 dependency beyond `compress` for the zlib stream.
 
 Decoding covers every 8-bit non-interlaced color type - grayscale, RGB,
@@ -59,7 +59,7 @@ write_file("copy.png", out)
 ## Testing
 
 ```sh
-velocode run tests/png_smoke.velo
+velocodex run tests/png_smoke.velo
 ```
 
 The smoke test decodes fixtures of every color type, re-encodes them and
