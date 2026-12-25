@@ -18,7 +18,7 @@ handle one layout. Encoding writes RGBA PNGs.
 ```toml
 # your project's velo.toml
 [dependencies]
-image = "github:ZFOURTYONE2716/velo-image"
+image = "github:velocodex-dev/velo-image"
 ```
 
 ## Quick start
